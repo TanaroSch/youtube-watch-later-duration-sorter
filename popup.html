@@ -48,6 +48,30 @@
       margin-bottom: 10px;
       line-height: 1.35;
     }
+    .focus-box {
+      margin-top: 14px;
+      padding-top: 10px;
+      border-top: 1px solid #444;
+      font-size: 12px;
+      color: #ddd;
+    }
+    .focus-box label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .focus-box .hint {
+      text-align: left;
+      margin: 6px 0 0;
+    }
+    #clearFocusBtn {
+      background-color: #444;
+      font-weight: normal;
+      padding: 6px;
+    }
+    #clearFocusBtn:hover {
+      background-color: #666;
+    }
     .age-filter {
       margin-top: 14px;
       padding-top: 10px;
@@ -104,6 +128,16 @@
       Uploaded since <input type="date" id="ageDate">
     </label>
     <button id="recentSortBtn">Recent to Top &uarr;</button>
+  </div>
+  <div class="focus-box">
+    <label>
+      <input type="checkbox" id="keepFocus" checked>
+      Keep focus videos at the bottom
+    </label>
+    <div class="hint">
+      Click &#x1F4CC; on a playlist row to mark it. <span id="focusCount"></span>
+    </div>
+    <button id="clearFocusBtn">Clear all focus marks</button>
   </div>
   <div id="plan">Plan: open Watch Later to analyze moves.</div>
   <div id="status">Ready</div>

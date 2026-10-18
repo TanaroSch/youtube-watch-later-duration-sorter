@@ -1,5 +1,9 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 const AGE_SETTINGS_KEY = "wlSorterAgeFilter";
+const KEEP_FOCUS_KEY = "wlSorterKeepFocus";
+const FOCUS_KEY_PREFIX = "wlFocus:";
+
+let planSortType = "strict";
 
 function setSortingState(isSorting) {
   for (const id of ["sortBtn", "smartSortBtn", "recentSortBtn"]) {
@@ -43,6 +47,57 @@ function saveAgeSettings() {
   }
 }
 
+function keepFocus() {
+  return document.getElementById("keepFocus").checked;
+}
+
+function loadKeepFocus() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(KEEP_FOCUS_KEY);
+  } catch {
+    saved = null;
+  }
+  document.getElementById("keepFocus").checked = saved !== "false";
+}
+
+function saveKeepFocus() {
+  try {
+    localStorage.setItem(KEEP_FOCUS_KEY, String(keepFocus()));
+  } catch {
+    // Settings are a convenience; sorting works without them.
+  }
+}
+
+async function focusKeys() {
+  const items = await chrome.storage.sync.get(null);
+  return Object.keys(items).filter((key) => key.startsWith(FOCUS_KEY_PREFIX));
+}
+
+async function showFocusCount() {
+  const count = (await focusKeys()).length;
+  document.getElementById("focusCount").innerText = `${count} marked.`;
+  document.getElementById("clearFocusBtn").disabled = count === 0;
+}
+
+// Two clicks clear the marks; confirm() is unreliable in extension popups.
+let clearArmed = false;
+async function clearFocusMarks() {
+  const button = document.getElementById("clearFocusBtn");
+  if (!clearArmed) {
+    clearArmed = true;
+    button.innerText = "Click again to clear all marks";
+    setTimeout(() => {
+      clearArmed = false;
+      button.innerText = "Clear all focus marks";
+    }, 4000);
+    return;
+  }
+  clearArmed = false;
+  button.innerText = "Clear all focus marks";
+  await chrome.storage.sync.remove(await focusKeys());
+}
+
 // Upload timestamp (ms) a video must be at or after to count as recent.
 function recentCutoff() {
   const { mode, days, date } = readAgeSettings();
@@ -77,7 +132,8 @@ function setPlan(plan, sortType) {
         ? ` ${plan.unknownDateCount} without readable upload date stay in place.`
         : "";
   }
-  el.innerText = `${label} fastest plan: ${plan.movesRequired} moves (${plan.topMoves} top, ${plan.bottomMoves} bottom). Keep ${plan.backboneSize}/${plan.totalVideos} in place.${recentInfo}${warning}`;
+  const focusInfo = plan.focusCount ? ` ${plan.focusCount} focus videos stay at the bottom.` : "";
+  el.innerText = `${label} fastest plan: ${plan.movesRequired} moves (${plan.topMoves} top, ${plan.bottomMoves} bottom). Keep ${plan.backboneSize}/${plan.totalVideos} in place.${recentInfo}${focusInfo}${warning}`;
 }
 
 async function activeWatchLaterTab() {
@@ -106,7 +162,8 @@ async function sendToContent(tab, message) {
   }
 }
 
-async function analyze(sortType = "strict") {
+async function analyze(sortType = planSortType) {
+  planSortType = sortType;
   const tab = await activeWatchLaterTab();
   if (!tab) {
     setPlan(null, sortType);
@@ -118,7 +175,8 @@ async function analyze(sortType = "strict") {
     const response = await sendToContent(tab, {
       action: "ANALYZE_WATCH_LATER",
       sortType,
-      cutoff: recentCutoff()
+      cutoff: recentCutoff(),
+      keepFocus: keepFocus()
     });
     setPlan(response?.plan, sortType);
     setStatus("Ready");
@@ -143,7 +201,8 @@ async function initiateSort(sortType) {
     const response = await sendToContent(tab, {
       action: "SORT_WATCH_LATER",
       sortType,
-      cutoff: recentCutoff()
+      cutoff: recentCutoff(),
+      keepFocus: keepFocus()
     });
 
     if (!response) setStatus("Refresh the YouTube tab and try again.");
@@ -157,6 +216,18 @@ async function initiateSort(sortType) {
 document.getElementById("sortBtn").addEventListener("click", () => initiateSort("strict"));
 document.getElementById("smartSortBtn").addEventListener("click", () => initiateSort("smart"));
 document.getElementById("recentSortBtn").addEventListener("click", () => initiateSort("recent"));
+
+document.getElementById("clearFocusBtn").addEventListener("click", clearFocusMarks);
+document.getElementById("keepFocus").addEventListener("change", () => {
+  saveKeepFocus();
+  analyze();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "sync" || !Object.keys(changes).some((key) => key.startsWith(FOCUS_KEY_PREFIX))) return;
+  showFocusCount();
+  analyze();
+});
 
 for (const el of document.querySelectorAll("input[name='ageMode'], #ageDays, #ageDate")) {
   el.addEventListener("change", () => {
@@ -183,4 +254,6 @@ chrome.runtime.onMessage.addListener((request) => {
 });
 
 loadAgeSettings();
+loadKeepFocus();
+showFocusCount();
 analyze("strict");

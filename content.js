@@ -8,6 +8,23 @@ globalThis.__WL_SORTER_CONTENT_LOADED__ = true;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Focus videos: marked per row, stored as one chrome.storage.sync item per
+// video ("wlFocus:<videoId>" -> marked-at timestamp) to stay under the
+// per-item quota. They are kept at the bottom instead of being sorted.
+const FOCUS_KEY_PREFIX = "wlFocus:";
+const focusVideoIds = new Set();
+
+const focusLoaded = (async () => {
+  try {
+    const items = await chrome.storage.sync.get(null);
+    for (const key of Object.keys(items)) {
+      if (key.startsWith(FOCUS_KEY_PREFIX)) focusVideoIds.add(key.slice(FOCUS_KEY_PREFIX.length));
+    }
+  } catch (error) {
+    console.warn("[WL Sorter] Focus marks unavailable:", error);
+  }
+})();
+
 const ACTION_LABELS = {
   top: [
     "move to top",
@@ -157,7 +174,8 @@ function summarizePlan(plan) {
     bottomMoves: plan.bottomMoves,
     zeroDurationCount: plan.zeroDurationCount,
     recentCount: plan.recentCount,
-    unknownDateCount: plan.unknownDateCount
+    unknownDateCount: plan.unknownDateCount,
+    focusCount: plan.focusCount
   };
 }
 
@@ -168,6 +186,104 @@ function getVideoIdFromHref(href) {
   } catch {
     return null;
   }
+}
+
+function isWatchLaterPage() {
+  return location.pathname === "/playlist" && new URLSearchParams(location.search).get("list") === "WL";
+}
+
+function isFocusVideo(video) {
+  return focusVideoIds.has(video.videoId);
+}
+
+async function toggleFocus(videoId) {
+  const key = FOCUS_KEY_PREFIX + videoId;
+  try {
+    if (focusVideoIds.has(videoId)) {
+      await chrome.storage.sync.remove(key);
+    } else {
+      await chrome.storage.sync.set({ [key]: Date.now() });
+    }
+  } catch (error) {
+    console.warn("[WL Sorter] Could not save focus mark:", error);
+    alert(`WL Sorter: could not save focus mark. ${error.message}`);
+  }
+}
+
+function injectFocusStyles() {
+  if (document.getElementById("wl-sorter-focus-styles")) return;
+  const style = document.createElement("style");
+  style.id = "wl-sorter-focus-styles";
+  style.textContent = `
+    .wl-sorter-focus-btn {
+      align-self: center;
+      flex: none;
+      margin: 0 4px;
+      padding: 4px 6px;
+      background: none;
+      border: none;
+      border-radius: 50%;
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      opacity: 0.25;
+      filter: grayscale(1);
+    }
+    ytd-playlist-video-renderer:hover .wl-sorter-focus-btn { opacity: 0.7; }
+    .wl-sorter-focus-btn:hover { background: rgba(127, 127, 127, 0.2); }
+    .wl-sorter-focus-btn[aria-pressed="true"] { opacity: 1; filter: none; }
+    ytd-playlist-video-renderer.wl-sorter-focus { box-shadow: inset 3px 0 0 #c87533; }
+  `;
+  document.head.appendChild(style);
+}
+
+// Adds a pin toggle to every loaded Watch Later row. YouTube recycles row
+// elements, so the button's video id and state are refreshed on every pass.
+function decorateRows() {
+  if (!isWatchLaterPage()) return;
+  injectFocusStyles();
+
+  for (const row of getVideoRows()) {
+    const titleEl = row.querySelector("#video-title");
+    const videoId = getVideoIdFromHref(titleEl?.getAttribute("href") || titleEl?.href);
+    if (!videoId) continue;
+
+    let button = row.querySelector(".wl-sorter-focus-btn");
+    if (!button) {
+      const menu = row.querySelector("#menu");
+      if (!menu) continue;
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "wl-sorter-focus-btn";
+      button.textContent = "\u{1F4CC}";
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleFocus(button.dataset.videoId);
+      });
+      menu.before(button);
+    }
+
+    const focused = focusVideoIds.has(videoId);
+    const pressed = String(focused);
+    if (button.dataset.videoId !== videoId) button.dataset.videoId = videoId;
+    if (button.getAttribute("aria-pressed") !== pressed) {
+      button.setAttribute("aria-pressed", pressed);
+      button.title = focused
+        ? "Focus video: kept at the bottom when sorting. Click to unmark."
+        : "Mark as focus video (kept at the bottom when sorting)";
+    }
+    row.classList.toggle("wl-sorter-focus", focused);
+  }
+}
+
+let decorateTimer = null;
+function scheduleDecorate() {
+  if (decorateTimer) return;
+  decorateTimer = setTimeout(() => {
+    decorateTimer = null;
+    decorateRows();
+  }, 300);
 }
 
 function getVideoRows() {
@@ -232,6 +348,15 @@ function collectVideos() {
 
 function isRecent(video, cutoff) {
   return video.uploadedAt !== null && video.uploadedAt >= cutoff;
+}
+
+// Focus videos (when kept) go to the bottom in their current relative order;
+// only the remaining videos are sorted.
+function buildTargetOrderWithFocus(videos, sortType, cutoff, keepFocus) {
+  if (!keepFocus) return buildTargetOrder(videos, sortType, cutoff);
+  const sortable = videos.filter((video) => !isFocusVideo(video));
+  const focused = videos.filter(isFocusVideo);
+  return [...buildTargetOrder(sortable, sortType, cutoff), ...focused];
 }
 
 function buildTargetOrder(videos, sortType, cutoff) {
@@ -327,18 +452,21 @@ function isBetterBackbone(len, start, end, bestLen, bestStart, bestEnd, total) {
   return bottomMoves < bestBottomMoves;
 }
 
-function createSortPlan(sortType, cutoff) {
+function createSortPlan(sortType, cutoff, keepFocus) {
   const videos = collectVideos();
   if (videos.length === 0) {
-    return { videos, sortedVideos: [], totalVideos: 0, maxLen: 0, bestStart: 0, bestEnd: -1, movesRequired: 0, topMoves: 0, bottomMoves: 0, zeroDurationCount: 0, recentCount: 0, unknownDateCount: 0 };
+    return { videos, sortedVideos: [], totalVideos: 0, maxLen: 0, bestStart: 0, bestEnd: -1, movesRequired: 0, topMoves: 0, bottomMoves: 0, zeroDurationCount: 0, recentCount: 0, unknownDateCount: 0, focusCount: 0 };
   }
 
-  const sortedVideos = buildTargetOrder(videos, sortType, cutoff);
+  const focusCount = keepFocus ? videos.filter(isFocusVideo).length : 0;
+  const sortedVideos = buildTargetOrderWithFocus(videos, sortType, cutoff, keepFocus);
   const { maxLen, bestStart, bestEnd } = findBackbone(videos, sortedVideos);
   const topMoves = bestStart;
   const bottomMoves = sortedVideos.length - bestEnd - 1;
   const zeroDurationCount = videos.filter((video) => video.duration === 0).length;
-  const recentCount = sortType === "recent" ? videos.filter((video) => isRecent(video, cutoff)).length : 0;
+  const recentCount = sortType === "recent"
+    ? videos.filter((video) => isRecent(video, cutoff) && !(keepFocus && isFocusVideo(video))).length
+    : 0;
   const unknownDateCount = videos.filter((video) => video.uploadedAt === null).length;
 
   return {
@@ -353,7 +481,8 @@ function createSortPlan(sortType, cutoff) {
     bottomMoves,
     zeroDurationCount,
     recentCount,
-    unknownDateCount
+    unknownDateCount,
+    focusCount
   };
 }
 
@@ -436,10 +565,11 @@ async function moveVideo(video, actionKey) {
   return true;
 }
 
-async function sortWatchLater(sortType, cutoff) {
+async function sortWatchLater(sortType, cutoff, keepFocus) {
   sendStatus("Starting scrape...");
 
-  const plan = createSortPlan(sortType, cutoff);
+  await focusLoaded;
+  const plan = createSortPlan(sortType, cutoff, keepFocus);
   if (plan.videos.length === 0) {
     sendStatus("No videos found. Scroll down and retry.", true);
     return;
@@ -460,6 +590,10 @@ async function sortWatchLater(sortType, cutoff) {
   } else if (plan.zeroDurationCount === plan.totalVideos) {
     sendStatus("Could not read video durations. Scroll/reload the playlist and try again.", true);
     return;
+  }
+
+  if (plan.focusCount) {
+    sendStatus(`Keeping ${plan.focusCount} focus videos at the bottom.`);
   }
 
   sendStatus(`Found ${plan.totalVideos} videos. Fastest plan: ${plan.movesRequired} moves (${plan.topMoves} top, ${plan.bottomMoves} bottom), backbone ${plan.maxLen}/${plan.totalVideos}.`);
@@ -490,12 +624,29 @@ async function sortWatchLater(sortType, cutoff) {
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "SORT_WATCH_LATER") {
-    sortWatchLater(request.sortType, request.cutoff);
+    sortWatchLater(request.sortType, request.cutoff, request.keepFocus);
     sendResponse({ status: "started" });
   }
   if (request.action === "ANALYZE_WATCH_LATER") {
-    const plan = createSortPlan(request.sortType, request.cutoff);
-    sendResponse({ status: "ok", plan: summarizePlan(plan) });
+    focusLoaded.then(() => {
+      const plan = createSortPlan(request.sortType, request.cutoff, request.keepFocus);
+      sendResponse({ status: "ok", plan: summarizePlan(plan) });
+    });
+    return true;
   }
 });
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "sync") return;
+  for (const [key, change] of Object.entries(changes)) {
+    if (!key.startsWith(FOCUS_KEY_PREFIX)) continue;
+    const videoId = key.slice(FOCUS_KEY_PREFIX.length);
+    if (change.newValue === undefined) focusVideoIds.delete(videoId);
+    else focusVideoIds.add(videoId);
+  }
+  decorateRows();
+});
+
+focusLoaded.then(decorateRows);
+new MutationObserver(scheduleDecorate).observe(document.documentElement, { childList: true, subtree: true });
 })();

@@ -10,6 +10,7 @@ This is a small Chrome/Edge extension that automates YouTube's own playlist menu
 - Supports a **Strict Sort** mode for the full loaded list.
 - Supports a **Smart Sort** mode that keeps an already sorted older block and merges newer videos into it.
 - Supports a **Recent to Top** mode that moves only recently uploaded videos to the top (shortest first) and leaves all older videos in their current order, regardless of their duration. "Recent" defaults to younger than 7 days; set any number of days or a fixed date in the popup.
+- Supports **focus videos**: mark single videos with the 📌 button on their playlist row. While **Keep focus videos at the bottom** is checked, every sort mode leaves them out of the sorting and keeps them at the end of the playlist in their current order. Marks are stored in Chrome sync storage, so they follow your browser profile across devices.
 - Computes the fastest available plan using YouTube's `Move to top` and `Move to bottom` menu actions.
 - Shows the planned number of moves before sorting.
 - Supports English and German YouTube menu labels.
@@ -31,7 +32,8 @@ After updating the extension, reload it on the extensions page. If a YouTube tab
 2. Scroll until all videos you want to sort are loaded.
 3. Click the extension icon.
 4. Review the move plan.
-5. Click **Strict Sort (All)**, **Smart Sort (New Only)**, or **Recent to Top**.
+5. Optionally mark videos you want to watch with focus via 📌 on their row; they are kept at the bottom.
+6. Click **Strict Sort (All)**, **Smart Sort (New Only)**, or **Recent to Top**.
 
 The extension performs the same kind of menu operations a user would do manually, so large playlists can take a while.
 
@@ -48,6 +50,7 @@ It finds the longest contiguous segment of the target sorted order that is alrea
 - Watch Later is a system-managed playlist; the official YouTube Data API is not a reliable fit for reordering it.
 - This extension currently targets Chrome-compatible Manifest V3 browsers.
 - Recent to Top uses the upload date, not the date a video was added to Watch Later: YouTube does not expose the added date. The upload date is only shown relative ("3 days ago", "vor 3 Tagen"), so it is approximate — "1 month ago" is treated as 30 days. Videos without a readable upload date stay in place.
+- Focus marks are not removed automatically when you watch or remove a video, because the extension only sees loaded rows. Use **Clear all focus marks** in the popup now and then. Chrome sync storage allows at most 512 items, which caps the number of marks at a few hundred.
 - Sorting depends on readable video duration badges. If YouTube has not loaded durations yet, reload or scroll the playlist and retry.
 
 ## Privacy
