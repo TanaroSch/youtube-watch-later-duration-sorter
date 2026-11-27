@@ -293,7 +293,10 @@ function getVideoRows() {
 function pickDurationText(...values) {
   for (const value of values) {
     const text = (value || "").replace(/\s+/g, " ").trim();
-    const match = text.match(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/);
+    // Lookarounds instead of \b: YouTube's badge text can run straight into
+    // neighbouring text ("1:05:23Now playing"), where \b made the regex fall
+    // back to "1:05" and sort hour-long videos among one-minute ones.
+    const match = text.match(/(?<![\d:])(?:\d{1,2}:)?\d{1,2}:\d{2}(?![\d:])/);
     if (match) return match[0];
     if (/short/i.test(text)) return "SHORT";
   }
@@ -302,7 +305,13 @@ function pickDurationText(...values) {
 
 function extractDurationText(item) {
   const overlays = Array.from(
-    item.querySelectorAll("ytd-thumbnail-overlay-time-status-renderer, .ytd-thumbnail-overlay-time-status-renderer")
+    item.querySelectorAll([
+      "ytd-thumbnail-overlay-time-status-renderer",
+      ".ytd-thumbnail-overlay-time-status-renderer",
+      "yt-thumbnail-overlay-badge-view-model",
+      "yt-thumbnail-badge-view-model",
+      "badge-shape"
+    ].join(","))
   );
   const overlayTexts = overlays.flatMap((el) => [
     el.getAttribute("aria-label"),
