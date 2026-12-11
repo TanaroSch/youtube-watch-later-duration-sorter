@@ -45,6 +45,14 @@ const ACTION_LABELS = {
     "nach ganz unten verschieben",
     "ganz nach unten",
     "nach unten verschieben"
+  ],
+  remove: [
+    "remove from watch later",
+    "remove from playlist",
+    "aus später ansehen entfernen",
+    "von später ansehen entfernen",
+    "aus playlist entfernen",
+    "aus der playlist entfernen"
   ]
 };
 
@@ -53,6 +61,10 @@ function normalizeText(value) {
     .toLowerCase()
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function normalizeLabel(value) {
+  return normalizeText((value || "").replace(/[„“”"'‚‘’]/g, ""));
 }
 
 function parseDuration(timeStr) {
@@ -148,8 +160,19 @@ function extractUploadAgeText(item) {
   return "";
 }
 
+function sendRuntimeMessage(payload) {
+  try {
+    const result = chrome.runtime.sendMessage(payload);
+    if (result && typeof result.catch === "function") {
+      result.catch(() => {});
+    }
+  } catch {
+    // Popup may be closed when operating from the on-page bar.
+  }
+}
+
 function sendStatus(message, completed = false) {
-  chrome.runtime.sendMessage({
+  sendRuntimeMessage({
     action: "UPDATE_STATUS",
     message,
     completed
@@ -158,10 +181,19 @@ function sendStatus(message, completed = false) {
 }
 
 function sendPlan(plan, sortType) {
-  chrome.runtime.sendMessage({
+  sendRuntimeMessage({
     action: "UPDATE_PLAN",
     sortType,
     plan: summarizePlan(plan)
+  });
+}
+
+function sendSelection() {
+  sendRuntimeMessage({
+    action: "UPDATE_SELECTION",
+    count: selectedVideoIds.size,
+    busy: isBusy,
+    operation: activeOperation
   });
 }
 
@@ -188,8 +220,200 @@ function getVideoIdFromHref(href) {
   }
 }
 
+function getRowVideoId(row) {
+  const titleEl = row?.querySelector("#video-title");
+  return getVideoIdFromHref(titleEl?.getAttribute("href") || titleEl?.href);
+}
+
 function isWatchLaterPage() {
   return location.pathname === "/playlist" && new URLSearchParams(location.search).get("list") === "WL";
+}
+
+// Multi-select state for bulk removal from Watch Later (in-memory per tab).
+const selectedVideoIds = new Set();
+let lastSelectedVideoId = null;
+let isBusy = false;
+let activeOperation = null;
+let cancelRequested = false;
+let removeConfirmArmed = false;
+let removeConfirmTimer = null;
+let bulkNoticeText = "";
+let bulkNoticeTimer = null;
+let removeProgressText = "";
+
+function disarmRemoveConfirm() {
+  removeConfirmArmed = false;
+  if (removeConfirmTimer) {
+    clearTimeout(removeConfirmTimer);
+    removeConfirmTimer = null;
+  }
+}
+
+function showBulkNotice(message) {
+  bulkNoticeText = message;
+  if (bulkNoticeTimer) clearTimeout(bulkNoticeTimer);
+  bulkNoticeTimer = setTimeout(() => {
+    bulkNoticeTimer = null;
+    bulkNoticeText = "";
+    updateBulkBar();
+  }, 3500);
+  updateBulkBar();
+}
+
+function clearSelection() {
+  if (isBusy) return;
+  selectedVideoIds.clear();
+  lastSelectedVideoId = null;
+  disarmRemoveConfirm();
+  decorateRows();
+  sendSelection();
+}
+
+function handleCheckboxClick(event, checkbox) {
+  event.stopPropagation();
+  if (isBusy) {
+    event.preventDefault();
+    return;
+  }
+
+  const videoId = checkbox.dataset.videoId;
+  if (!videoId) return;
+
+  const checked = checkbox.checked;
+  if (event.shiftKey && lastSelectedVideoId) {
+    const ids = getVideoRows().map(getRowVideoId).filter(Boolean);
+    const fromIndex = ids.indexOf(lastSelectedVideoId);
+    const toIndex = ids.indexOf(videoId);
+    if (fromIndex !== -1 && toIndex !== -1) {
+      const start = Math.min(fromIndex, toIndex);
+      const end = Math.max(fromIndex, toIndex);
+      for (let i = start; i <= end; i++) {
+        if (checked) selectedVideoIds.add(ids[i]);
+        else selectedVideoIds.delete(ids[i]);
+      }
+    } else if (checked) {
+      selectedVideoIds.add(videoId);
+    } else {
+      selectedVideoIds.delete(videoId);
+    }
+  } else if (checked) {
+    selectedVideoIds.add(videoId);
+  } else {
+    selectedVideoIds.delete(videoId);
+  }
+
+  lastSelectedVideoId = videoId;
+  disarmRemoveConfirm();
+  if (bulkNoticeTimer) {
+    clearTimeout(bulkNoticeTimer);
+    bulkNoticeTimer = null;
+    bulkNoticeText = "";
+  }
+  decorateRows();
+  sendSelection();
+}
+
+function ensureBulkBar() {
+  let bar = document.getElementById("wl-sorter-bulk-bar");
+  if (bar) return bar;
+
+  bar = document.createElement("div");
+  bar.id = "wl-sorter-bulk-bar";
+  bar.className = "wl-sorter-bulk-bar";
+  bar.setAttribute("role", "region");
+  bar.setAttribute("aria-label", "Watch Later bulk actions");
+
+  const info = document.createElement("span");
+  info.className = "wl-sorter-bulk-info";
+
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "wl-sorter-bulk-btn wl-sorter-bulk-clear";
+  clearBtn.textContent = "Clear";
+  clearBtn.addEventListener("click", clearSelection);
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "wl-sorter-bulk-btn wl-sorter-bulk-remove";
+  removeBtn.addEventListener("click", () => {
+    if (isBusy || selectedVideoIds.size === 0) return;
+    if (!removeConfirmArmed) {
+      removeConfirmArmed = true;
+      updateBulkBar();
+      removeConfirmTimer = setTimeout(() => {
+        removeConfirmArmed = false;
+        removeConfirmTimer = null;
+        updateBulkBar();
+      }, 4000);
+      return;
+    }
+    disarmRemoveConfirm();
+    removeSelectedVideos();
+  });
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "wl-sorter-bulk-btn wl-sorter-bulk-cancel";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.addEventListener("click", () => {
+    if (activeOperation !== "remove") return;
+    cancelRequested = true;
+    updateBulkBar("Cancelling...");
+  });
+
+  bar.append(info, clearBtn, removeBtn, cancelBtn);
+  document.body.appendChild(bar);
+  return bar;
+}
+
+// Only write when the text differs: every textContent write is a DOM mutation
+// that would wake our own MutationObserver and redraw the bar forever.
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function updateBulkBar(progressText = null) {
+  if (progressText) removeProgressText = progressText;
+  const existing = document.getElementById("wl-sorter-bulk-bar");
+  const shouldShow =
+    isWatchLaterPage() &&
+    (selectedVideoIds.size > 0 || activeOperation === "remove" || Boolean(bulkNoticeText));
+
+  if (!shouldShow) {
+    if (existing) existing.hidden = true;
+    return;
+  }
+
+  const bar = ensureBulkBar();
+  bar.hidden = false;
+
+  const info = bar.querySelector(".wl-sorter-bulk-info");
+  const clearBtn = bar.querySelector(".wl-sorter-bulk-clear");
+  const removeBtn = bar.querySelector(".wl-sorter-bulk-remove");
+  const cancelBtn = bar.querySelector(".wl-sorter-bulk-cancel");
+
+  const removing = activeOperation === "remove";
+  const count = selectedVideoIds.size;
+
+  if (removing) {
+    setText(info, removeProgressText || `Removing ${count} selected...`);
+  } else if (count > 0) {
+    setText(info, `${count} selected`);
+  } else {
+    setText(info, bulkNoticeText);
+  }
+
+  clearBtn.hidden = removing || count === 0;
+  clearBtn.disabled = isBusy;
+
+  removeBtn.hidden = removing || count === 0;
+  removeBtn.disabled = isBusy;
+  setText(removeBtn, removeConfirmArmed
+    ? `Confirm remove (${count})`
+    : `Remove from Watch Later (${count})`);
+
+  cancelBtn.hidden = !removing;
+  cancelBtn.disabled = cancelRequested;
 }
 
 function isFocusVideo(video) {
@@ -215,6 +439,21 @@ function injectFocusStyles() {
   const style = document.createElement("style");
   style.id = "wl-sorter-focus-styles";
   style.textContent = `
+    .wl-sorter-select-cb {
+      align-self: center;
+      flex: none;
+      width: 18px;
+      height: 18px;
+      margin: 0 6px 0 4px;
+      cursor: pointer;
+      accent-color: #cc0000;
+      opacity: 0.35;
+    }
+    ytd-playlist-video-renderer:hover .wl-sorter-select-cb,
+    body.wl-sorter-has-selection .wl-sorter-select-cb,
+    .wl-sorter-select-cb:checked,
+    .wl-sorter-select-cb:focus-visible { opacity: 1; }
+    .wl-sorter-select-cb:disabled { cursor: not-allowed; opacity: 0.4; }
     .wl-sorter-focus-btn {
       align-self: center;
       flex: none;
@@ -233,19 +472,78 @@ function injectFocusStyles() {
     .wl-sorter-focus-btn:hover { background: rgba(127, 127, 127, 0.2); }
     .wl-sorter-focus-btn[aria-pressed="true"] { opacity: 1; filter: none; }
     ytd-playlist-video-renderer.wl-sorter-focus { box-shadow: inset 3px 0 0 #c87533; }
+    ytd-playlist-video-renderer.wl-sorter-selected {
+      background: rgba(204, 0, 0, 0.12);
+      box-shadow: inset 3px 0 0 #cc0000;
+    }
+    ytd-playlist-video-renderer.wl-sorter-focus.wl-sorter-selected {
+      box-shadow: inset 3px 0 0 #cc0000, inset 6px 0 0 #c87533;
+    }
+    .wl-sorter-bulk-bar {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: #212121;
+      color: #fff;
+      border: 1px solid #3f3f3f;
+      border-radius: 10px;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+      font-family: Roboto, Arial, sans-serif;
+      font-size: 13px;
+      max-width: calc(100vw - 48px);
+    }
+    .wl-sorter-bulk-bar[hidden] { display: none; }
+    .wl-sorter-bulk-info {
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 320px;
+    }
+    .wl-sorter-bulk-btn {
+      padding: 6px 12px;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      color: #fff;
+      white-space: nowrap;
+    }
+    .wl-sorter-bulk-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .wl-sorter-bulk-clear,
+    .wl-sorter-bulk-cancel { background: #3a3a3a; }
+    .wl-sorter-bulk-clear:hover:not(:disabled),
+    .wl-sorter-bulk-cancel:hover:not(:disabled) { background: #525252; }
+    .wl-sorter-bulk-remove { background: #cc0000; }
+    .wl-sorter-bulk-remove:hover:not(:disabled) { background: #e60000; }
   `;
   document.head.appendChild(style);
 }
 
-// Adds a pin toggle to every loaded Watch Later row. YouTube recycles row
-// elements, so the button's video id and state are refreshed on every pass.
+// Adds a selection checkbox and pin toggle to every loaded Watch Later row.
+// YouTube recycles row elements, so video ids and states are refreshed on every pass.
 function decorateRows() {
-  if (!isWatchLaterPage()) return;
+  if (!isWatchLaterPage()) {
+    if (selectedVideoIds.size > 0 && activeOperation !== "remove") {
+      selectedVideoIds.clear();
+      lastSelectedVideoId = null;
+      disarmRemoveConfirm();
+      sendSelection();
+    }
+    document.body?.classList.remove("wl-sorter-has-selection");
+    updateBulkBar();
+    return;
+  }
   injectFocusStyles();
 
   for (const row of getVideoRows()) {
-    const titleEl = row.querySelector("#video-title");
-    const videoId = getVideoIdFromHref(titleEl?.getAttribute("href") || titleEl?.href);
+    const videoId = getRowVideoId(row);
     if (!videoId) continue;
 
     let button = row.querySelector(".wl-sorter-focus-btn");
@@ -264,6 +562,17 @@ function decorateRows() {
       menu.before(button);
     }
 
+    let checkbox = row.querySelector(".wl-sorter-select-cb");
+    if (!checkbox) {
+      checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "wl-sorter-select-cb";
+      checkbox.setAttribute("aria-label", "Select video for bulk removal");
+      checkbox.title = "Select for bulk removal (Shift+Click for range)";
+      checkbox.addEventListener("click", (event) => handleCheckboxClick(event, checkbox));
+      button.before(checkbox);
+    }
+
     const focused = focusVideoIds.has(videoId);
     const pressed = String(focused);
     if (button.dataset.videoId !== videoId) button.dataset.videoId = videoId;
@@ -274,7 +583,16 @@ function decorateRows() {
         : "Mark as focus video (kept at the bottom when sorting)";
     }
     row.classList.toggle("wl-sorter-focus", focused);
+
+    const selected = selectedVideoIds.has(videoId);
+    if (checkbox.dataset.videoId !== videoId) checkbox.dataset.videoId = videoId;
+    if (checkbox.checked !== selected) checkbox.checked = selected;
+    checkbox.disabled = isBusy;
+    row.classList.toggle("wl-sorter-selected", selected);
   }
+
+  document.body?.classList.toggle("wl-sorter-has-selection", selectedVideoIds.size > 0);
+  updateBulkBar();
 }
 
 let decorateTimer = null;
@@ -532,9 +850,141 @@ function findActionButton(actionKey) {
   const items = visibleMenuItems();
 
   return items.find((el) => {
-    const text = normalizeText(`${el.textContent || ""} ${el.getAttribute("aria-label") || ""}`);
+    const text = normalizeLabel(`${el.textContent || ""} ${el.getAttribute("aria-label") || ""}`);
     return labels.some((label) => text.includes(label));
   });
+}
+
+async function waitForActionButton(actionKey, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  await sleep(150);
+  while (Date.now() < deadline) {
+    const btn = findActionButton(actionKey);
+    if (btn) return btn;
+    await sleep(60);
+  }
+  return findActionButton(actionKey);
+}
+
+async function waitForRowRemoval(renderer, videoId, timeoutMs = 2500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!renderer.isConnected || getRowVideoId(renderer) !== videoId) {
+      await sleep(250);
+      return true;
+    }
+    await sleep(80);
+  }
+  return !renderer.isConnected || getRowVideoId(renderer) !== videoId;
+}
+
+async function removeVideo(video) {
+  const renderer = findVideoRenderer(video);
+  if (!renderer) {
+    console.warn("[WL Sorter] DOM item lost:", video.title);
+    return false;
+  }
+
+  if (typeof renderer.scrollIntoView === "function") {
+    renderer.scrollIntoView({ block: "center" });
+    await sleep(100);
+  }
+
+  const menuBtn = findMenuButton(renderer);
+  if (!menuBtn) {
+    console.warn("[WL Sorter] Menu button not found for:", video.title);
+    return false;
+  }
+
+  menuBtn.click();
+  const actionBtn = await waitForActionButton("remove");
+  if (!actionBtn) {
+    const available = visibleMenuItems()
+      .map((el) => normalizeText(el.textContent))
+      .filter(Boolean);
+    console.warn("[WL Sorter] Remove action not found for:", video.title, available);
+    await closeOpenMenu();
+    return false;
+  }
+
+  actionBtn.click();
+  const removed = await waitForRowRemoval(renderer, video.videoId);
+  if (!removed) {
+    console.warn("[WL Sorter] Row still present after clicking remove:", video.title);
+  }
+  return removed;
+}
+
+async function removeSelectedVideos() {
+  if (isBusy) return;
+
+  const targets = collectVideos().filter((video) => selectedVideoIds.has(video.videoId));
+  if (targets.length === 0) {
+    sendStatus("No selected videos found in the loaded playlist.", true);
+    return;
+  }
+
+  isBusy = true;
+  activeOperation = "remove";
+  cancelRequested = false;
+  removeProgressText = "";
+  disarmRemoveConfirm();
+  decorateRows();
+  sendSelection();
+
+  let removed = 0;
+  let failed = 0;
+  let leftPage = false;
+
+  try {
+    for (let i = 0; i < targets.length; i++) {
+      if (cancelRequested) break;
+      // YouTube navigates without reloading; never click "remove" in another playlist.
+      if (!isWatchLaterPage()) {
+        leftPage = true;
+        break;
+      }
+      const video = targets[i];
+      const progress = `Removing (${i + 1}/${targets.length}): ${video.title}`;
+      updateBulkBar(progress);
+      sendStatus(progress);
+
+      const ok = await removeVideo(video);
+      if (ok) {
+        removed++;
+        selectedVideoIds.delete(video.videoId);
+        if (focusVideoIds.has(video.videoId)) {
+          try {
+            await chrome.storage.sync.remove(FOCUS_KEY_PREFIX + video.videoId);
+          } catch (error) {
+            console.warn("[WL Sorter] Could not clear focus mark after removal:", error);
+          }
+        }
+      } else {
+        failed++;
+      }
+    }
+  } finally {
+    const wasCancelled = cancelRequested || leftPage;
+    isBusy = false;
+    activeOperation = null;
+    cancelRequested = false;
+    lastSelectedVideoId = null;
+
+    let summary;
+    if (wasCancelled) {
+      summary = `Cancelled after removing ${removed}/${targets.length} videos.${failed ? ` (${failed} failed)` : ""}`;
+    } else if (failed) {
+      summary = `Removed ${removed}/${targets.length} videos (${failed} failed). Check console.`;
+    } else {
+      summary = `Removed ${removed} video${removed === 1 ? "" : "s"} from Watch Later.`;
+    }
+
+    decorateRows();
+    if (selectedVideoIds.size === 0) showBulkNotice(summary);
+    sendSelection();
+    sendStatus(summary, true);
+  }
 }
 
 async function closeOpenMenu() {
@@ -575,64 +1025,85 @@ async function moveVideo(video, actionKey) {
 }
 
 async function sortWatchLater(sortType, cutoff, keepFocus) {
-  sendStatus("Starting scrape...");
-
-  await focusLoaded;
-  const plan = createSortPlan(sortType, cutoff, keepFocus);
-  if (plan.videos.length === 0) {
-    sendStatus("No videos found. Scroll down and retry.", true);
+  if (isBusy) {
+    sendStatus("Another operation is already running.");
     return;
   }
 
-  sendPlan(plan, sortType);
-  if (sortType === "smart") {
-    sendStatus("Smart Sort: preserving the already sorted older block and merging new videos by duration.");
+  isBusy = true;
+  activeOperation = "sort";
+  decorateRows();
+  sendSelection();
+
+  try {
+    sendStatus("Starting scrape...");
+
+    await focusLoaded;
+    const plan = createSortPlan(sortType, cutoff, keepFocus);
+    if (plan.videos.length === 0) {
+      sendStatus("No videos found. Scroll down and retry.", true);
+      return;
+    }
+
+    sendPlan(plan, sortType);
+    if (sortType === "smart") {
+      sendStatus("Smart Sort: preserving the already sorted older block and merging new videos by duration.");
+    }
+
+    if (sortType === "recent" && plan.unknownDateCount === plan.totalVideos) {
+      sendStatus("Could not read upload dates. Scroll/reload the playlist and try again.", true);
+      return;
+    }
+
+    if (sortType === "recent") {
+      sendStatus(`Recent to Top: ${plan.recentCount} videos uploaded since ${new Date(cutoff).toLocaleString()}.`);
+    } else if (plan.zeroDurationCount === plan.totalVideos) {
+      sendStatus("Could not read video durations. Scroll/reload the playlist and try again.", true);
+      return;
+    }
+
+    if (plan.focusCount) {
+      sendStatus(`Keeping ${plan.focusCount} focus videos at the bottom.`);
+    }
+
+    sendStatus(`Found ${plan.totalVideos} videos. Fastest plan: ${plan.movesRequired} moves (${plan.topMoves} top, ${plan.bottomMoves} bottom), backbone ${plan.maxLen}/${plan.totalVideos}.`);
+
+    if (plan.movesRequired === 0) {
+      sendStatus("Already sorted. No moves required.", true);
+      return;
+    }
+
+    let moved = 0;
+    let failed = 0;
+
+    for (let i = plan.bestStart - 1; i >= 0; i--) {
+      const video = plan.sortedVideos[i];
+      sendStatus(`Moving to top (${++moved}/${plan.movesRequired}): ${video.durationStr} - ${video.title}`);
+      if (!(await moveVideo(video, "top"))) failed++;
+    }
+
+    for (let i = plan.bestEnd + 1; i < plan.sortedVideos.length; i++) {
+      const video = plan.sortedVideos[i];
+      sendStatus(`Moving to bottom (${++moved}/${plan.movesRequired}): ${video.durationStr} - ${video.title}`);
+      if (!(await moveVideo(video, "bottom"))) failed++;
+    }
+
+    const suffix = failed ? ` Finished with ${failed} failed moves. Check console.` : "Sorting complete.";
+    sendStatus(suffix, true);
+  } finally {
+    isBusy = false;
+    activeOperation = null;
+    decorateRows();
+    sendSelection();
   }
-
-  if (sortType === "recent" && plan.unknownDateCount === plan.totalVideos) {
-    sendStatus("Could not read upload dates. Scroll/reload the playlist and try again.", true);
-    return;
-  }
-
-  if (sortType === "recent") {
-    sendStatus(`Recent to Top: ${plan.recentCount} videos uploaded since ${new Date(cutoff).toLocaleString()}.`);
-  } else if (plan.zeroDurationCount === plan.totalVideos) {
-    sendStatus("Could not read video durations. Scroll/reload the playlist and try again.", true);
-    return;
-  }
-
-  if (plan.focusCount) {
-    sendStatus(`Keeping ${plan.focusCount} focus videos at the bottom.`);
-  }
-
-  sendStatus(`Found ${plan.totalVideos} videos. Fastest plan: ${plan.movesRequired} moves (${plan.topMoves} top, ${plan.bottomMoves} bottom), backbone ${plan.maxLen}/${plan.totalVideos}.`);
-
-  if (plan.movesRequired === 0) {
-    sendStatus("Already sorted. No moves required.", true);
-    return;
-  }
-
-  let moved = 0;
-  let failed = 0;
-
-  for (let i = plan.bestStart - 1; i >= 0; i--) {
-    const video = plan.sortedVideos[i];
-    sendStatus(`Moving to top (${++moved}/${plan.movesRequired}): ${video.durationStr} - ${video.title}`);
-    if (!(await moveVideo(video, "top"))) failed++;
-  }
-
-  for (let i = plan.bestEnd + 1; i < plan.sortedVideos.length; i++) {
-    const video = plan.sortedVideos[i];
-    sendStatus(`Moving to bottom (${++moved}/${plan.movesRequired}): ${video.durationStr} - ${video.title}`);
-    if (!(await moveVideo(video, "bottom"))) failed++;
-  }
-
-  const suffix = failed ? ` Finished with ${failed} failed moves. Check console.` : "Sorting complete.";
-  sendStatus(suffix, true);
 }
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "SORT_WATCH_LATER") {
+    if (isBusy) {
+      sendResponse({ status: "busy" });
+      return;
+    }
     sortWatchLater(request.sortType, request.cutoff, request.keepFocus);
     sendResponse({ status: "started" });
   }
@@ -642,6 +1113,39 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       sendResponse({ status: "ok", plan: summarizePlan(plan) });
     });
     return true;
+  }
+  if (request.action === "GET_SELECTION") {
+    sendResponse({
+      status: "ok",
+      count: selectedVideoIds.size,
+      busy: isBusy,
+      operation: activeOperation
+    });
+  }
+  if (request.action === "CLEAR_SELECTION") {
+    clearSelection();
+    sendResponse({ status: "ok", count: selectedVideoIds.size });
+  }
+  if (request.action === "REMOVE_SELECTED") {
+    if (isBusy) {
+      sendResponse({ status: "busy" });
+      return;
+    }
+    if (selectedVideoIds.size === 0) {
+      sendResponse({ status: "empty" });
+      return;
+    }
+    removeSelectedVideos();
+    sendResponse({ status: "started" });
+  }
+  if (request.action === "CANCEL_OPERATION") {
+    if (activeOperation === "remove") {
+      cancelRequested = true;
+      updateBulkBar("Cancelling...");
+      sendResponse({ status: "cancelling" });
+    } else {
+      sendResponse({ status: "idle" });
+    }
   }
 });
 
@@ -657,5 +1161,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 focusLoaded.then(decorateRows);
+window.addEventListener("yt-navigate-finish", scheduleDecorate);
 new MutationObserver(scheduleDecorate).observe(document.documentElement, { childList: true, subtree: true });
 })();

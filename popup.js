@@ -4,12 +4,52 @@ const KEEP_FOCUS_KEY = "wlSorterKeepFocus";
 const FOCUS_KEY_PREFIX = "wlFocus:";
 
 let planSortType = "strict";
+let selectedCount = 0;
+let busyOperation = null;
+let removeArmed = false;
+let removeArmTimer = null;
 
-function setSortingState(isSorting) {
+function disarmRemoveButton() {
+  removeArmed = false;
+  if (removeArmTimer) {
+    clearTimeout(removeArmTimer);
+    removeArmTimer = null;
+  }
+}
+
+function updateSelectionUI() {
+  const countEl = document.getElementById("selectionCount");
+  const removeBtn = document.getElementById("removeSelectedBtn");
+  const clearBtn = document.getElementById("clearSelectionBtn");
+
+  if (countEl) {
+    countEl.innerText = `${selectedCount} selected.`;
+  }
+  if (removeBtn) {
+    if (busyOperation === "remove") {
+      removeBtn.disabled = false;
+      removeBtn.innerText = "Cancel removal";
+    } else {
+      removeBtn.disabled = Boolean(busyOperation) || selectedCount === 0;
+      removeBtn.innerText = removeArmed
+        ? `Confirm remove (${selectedCount})`
+        : selectedCount > 0
+          ? `Remove selected (${selectedCount})`
+          : "Remove selected";
+    }
+  }
+  if (clearBtn) {
+    clearBtn.disabled = Boolean(busyOperation) || selectedCount === 0;
+  }
+}
+
+function setSortingState(isSorting, operation = isSorting ? "sort" : null) {
+  busyOperation = isSorting ? operation : null;
   for (const id of ["sortBtn", "smartSortBtn", "recentSortBtn"]) {
     const button = document.getElementById(id);
     if (button) button.disabled = isSorting;
   }
+  updateSelectionUI();
 }
 
 function localDateString(date) {
@@ -162,12 +202,12 @@ async function sendToContent(tab, message) {
   }
 }
 
-async function analyze(sortType = planSortType) {
+async function analyze(sortType = planSortType, { keepStatus = false } = {}) {
   planSortType = sortType;
   const tab = await activeWatchLaterTab();
   if (!tab) {
     setPlan(null, sortType);
-    setStatus("Open YouTube Watch Later first.");
+    if (!keepStatus) setStatus("Open YouTube Watch Later first.");
     return;
   }
 
@@ -179,10 +219,10 @@ async function analyze(sortType = planSortType) {
       keepFocus: keepFocus()
     });
     setPlan(response?.plan, sortType);
-    setStatus("Ready");
+    if (!keepStatus) setStatus("Ready");
   } catch (e) {
     setPlan(null, sortType);
-    setStatus(`Refresh the YouTube tab and retry. ${e.message}`);
+    if (!keepStatus) setStatus(`Refresh the YouTube tab and retry. ${e.message}`);
   }
 }
 
@@ -213,9 +253,95 @@ async function initiateSort(sortType) {
   }
 }
 
+async function refreshSelection() {
+  const tab = await activeWatchLaterTab();
+  if (!tab) {
+    selectedCount = 0;
+    busyOperation = null;
+    disarmRemoveButton();
+    updateSelectionUI();
+    return;
+  }
+
+  try {
+    const response = await sendToContent(tab, { action: "GET_SELECTION" });
+    selectedCount = response?.count || 0;
+    setSortingState(Boolean(response?.busy), response?.operation || null);
+  } catch {
+    selectedCount = 0;
+    updateSelectionUI();
+  }
+}
+
+async function handleRemoveSelectedClick() {
+  const tab = await activeWatchLaterTab();
+  if (!tab) {
+    setStatus("Open YouTube Watch Later first.");
+    return;
+  }
+
+  if (busyOperation === "remove") {
+    try {
+      await sendToContent(tab, { action: "CANCEL_OPERATION" });
+      setStatus("Cancelling...");
+    } catch (e) {
+      setStatus(`Error: ${e.message}`);
+    }
+    return;
+  }
+
+  if (selectedCount === 0) return;
+
+  if (!removeArmed) {
+    removeArmed = true;
+    updateSelectionUI();
+    removeArmTimer = setTimeout(() => {
+      disarmRemoveButton();
+      updateSelectionUI();
+    }, 4000);
+    return;
+  }
+
+  disarmRemoveButton();
+  setSortingState(true, "remove");
+  setStatus("Removing selected videos...");
+
+  try {
+    const response = await sendToContent(tab, { action: "REMOVE_SELECTED" });
+    if (!response) {
+      setStatus("Refresh the YouTube tab and try again.");
+      setSortingState(false);
+    } else if (response.status === "busy") {
+      setStatus("Another operation is already running.");
+    } else if (response.status === "empty") {
+      setStatus("No videos selected.");
+      setSortingState(false);
+    }
+  } catch (e) {
+    setStatus(`Error: ${e.message}`);
+    setSortingState(false);
+    console.error(e);
+  }
+}
+
+async function handleClearSelectionClick() {
+  const tab = await activeWatchLaterTab();
+  if (!tab) return;
+  disarmRemoveButton();
+  try {
+    const response = await sendToContent(tab, { action: "CLEAR_SELECTION" });
+    selectedCount = response?.count || 0;
+    updateSelectionUI();
+  } catch (e) {
+    setStatus(`Error: ${e.message}`);
+  }
+}
+
 document.getElementById("sortBtn").addEventListener("click", () => initiateSort("strict"));
 document.getElementById("smartSortBtn").addEventListener("click", () => initiateSort("smart"));
 document.getElementById("recentSortBtn").addEventListener("click", () => initiateSort("recent"));
+document.getElementById("removeSelectedBtn").addEventListener("click", handleRemoveSelectedClick);
+document.getElementById("clearSelectionBtn").addEventListener("click", handleClearSelectionClick);
 
 document.getElementById("clearFocusBtn").addEventListener("click", clearFocusMarks);
 document.getElementById("keepFocus").addEventListener("change", () => {
@@ -242,6 +368,13 @@ chrome.runtime.onMessage.addListener((request) => {
     return;
   }
 
+  if (request.action === "UPDATE_SELECTION") {
+    selectedCount = request.count || 0;
+    if (selectedCount === 0) disarmRemoveButton();
+    setSortingState(Boolean(request.busy), request.operation || null);
+    return;
+  }
+
   if (request.action === "UPDATE_STATUS") {
     setStatus(request.message);
     if (request.completed) {
@@ -249,6 +382,7 @@ chrome.runtime.onMessage.addListener((request) => {
       document.getElementById("sortBtn").innerText = "Strict Sort (All) \u2191";
       document.getElementById("smartSortBtn").innerText = "Smart Sort (New Only) \u2191";
       document.getElementById("recentSortBtn").innerText = "Recent to Top \u2191";
+      analyze(planSortType, { keepStatus: true });
     }
   }
 });
@@ -257,3 +391,4 @@ loadAgeSettings();
 loadKeepFocus();
 showFocusCount();
 analyze("strict");
+refreshSelection();

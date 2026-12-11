@@ -10,6 +10,7 @@ This is a small Chrome/Edge extension that automates YouTube's own playlist menu
 - Supports a **Strict Sort** mode for the full loaded list.
 - Supports a **Smart Sort** mode that keeps an already sorted older block and merges newer videos into it.
 - Supports a **Recent to Top** mode that moves only recently uploaded videos to the top (shortest first) and leaves all older videos in their current order, regardless of their duration. "Recent" defaults to younger than 7 days; set any number of days or a fixed date in the popup.
+- Supports **multi-select bulk removal**: select multiple videos with the checkbox on each playlist row (Shift+Click selects a range) and remove them all in one step via the floating bar at the bottom right (or from the popup), with two-click confirmation and a Cancel button during removal.
 - Supports **focus videos**: mark single videos with the 📌 button on their playlist row. While **Keep focus videos at the bottom** is checked, every sort mode leaves them out of the sorting and keeps them at the end of the playlist in their current order. Marks are stored in Chrome sync storage, so they follow your browser profile across devices.
 - Computes the fastest available plan using YouTube's `Move to top` and `Move to bottom` menu actions.
 - Shows the planned number of moves before sorting.
@@ -33,7 +34,8 @@ After updating the extension, reload it on the extensions page. If a YouTube tab
 3. Click the extension icon.
 4. Review the move plan.
 5. Optionally mark videos you want to watch with focus via 📌 on their row; they are kept at the bottom.
-6. Click **Strict Sort (All)**, **Smart Sort (New Only)**, or **Recent to Top**.
+6. Optionally select multiple videos via their row checkboxes (Shift+Click for a range) and click **Remove from Watch Later** in the floating bar (or **Remove selected** in the popup) to delete them in one step.
+7. Click **Strict Sort (All)**, **Smart Sort (New Only)**, or **Recent to Top**.
 
 The extension performs the same kind of menu operations a user would do manually, so large playlists can take a while.
 

@@ -64,13 +64,40 @@
       text-align: left;
       margin: 6px 0 0;
     }
-    #clearFocusBtn {
+    #clearFocusBtn,
+    #clearSelectionBtn {
       background-color: #444;
       font-weight: normal;
       padding: 6px;
     }
-    #clearFocusBtn:hover {
+    #clearFocusBtn:hover:not(:disabled),
+    #clearSelectionBtn:hover:not(:disabled) {
       background-color: #666;
+    }
+    .selection-box {
+      margin-top: 14px;
+      padding-top: 10px;
+      border-top: 1px solid #444;
+      font-size: 12px;
+      color: #ddd;
+    }
+    .selection-box .hint {
+      text-align: left;
+      margin: 0 0 6px;
+    }
+    .selection-actions {
+      display: flex;
+      gap: 6px;
+    }
+    .selection-actions button {
+      margin-top: 4px;
+      padding: 7px 8px;
+      font-size: 12px;
+    }
+    #clearSelectionBtn {
+      flex: 0 0 auto;
+      width: auto;
+      padding: 7px 10px;
     }
     .age-filter {
       margin-top: 14px;
@@ -128,6 +155,15 @@
       Uploaded since <input type="date" id="ageDate">
     </label>
     <button id="recentSortBtn">Recent to Top &uarr;</button>
+  </div>
+  <div class="selection-box">
+    <div class="hint">
+      Select videos with the row checkbox (Shift+Click for range). <span id="selectionCount">0 selected.</span>
+    </div>
+    <div class="selection-actions">
+      <button id="removeSelectedBtn" disabled>Remove selected</button>
+      <button id="clearSelectionBtn" disabled>Clear</button>
+    </div>
   </div>
   <div class="focus-box">
     <label>
