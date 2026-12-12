@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YouTube Watch Later Sorter",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Sorts YouTube Watch Later by video duration, moves recent uploads to the top, and bulk-removes selected videos.",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": ["https://www.youtube.com/*"],

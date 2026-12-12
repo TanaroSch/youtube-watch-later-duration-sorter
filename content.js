@@ -269,18 +269,10 @@ function clearSelection() {
   sendSelection();
 }
 
-function handleCheckboxClick(event, checkbox) {
-  event.stopPropagation();
-  if (isBusy) {
-    event.preventDefault();
-    return;
-  }
-
-  const videoId = checkbox.dataset.videoId;
+function applySelectionToggle(videoId, checked, shiftKey) {
   if (!videoId) return;
 
-  const checked = checkbox.checked;
-  if (event.shiftKey && lastSelectedVideoId) {
+  if (shiftKey && lastSelectedVideoId) {
     const ids = getVideoRows().map(getRowVideoId).filter(Boolean);
     const fromIndex = ids.indexOf(lastSelectedVideoId);
     const toIndex = ids.indexOf(videoId);
@@ -311,6 +303,25 @@ function handleCheckboxClick(event, checkbox) {
   }
   decorateRows();
   sendSelection();
+}
+
+function handleCheckboxClick(event, checkbox) {
+  event.stopPropagation();
+  if (isBusy) {
+    event.preventDefault();
+    return;
+  }
+  applySelectionToggle(checkbox.dataset.videoId, checkbox.checked, event.shiftKey);
+}
+
+function handleSelectZoneClick(event, checkbox) {
+  if (event.target === checkbox) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (isBusy) return;
+  const nextChecked = !checkbox.checked;
+  checkbox.checked = nextChecked;
+  applySelectionToggle(checkbox.dataset.videoId, nextChecked, event.shiftKey);
 }
 
 function ensureBulkBar() {
@@ -439,12 +450,47 @@ function injectFocusStyles() {
   const style = document.createElement("style");
   style.id = "wl-sorter-focus-styles";
   style.textContent = `
-    .wl-sorter-select-cb {
-      align-self: center;
+    .wl-sorter-select-zone {
+      align-self: stretch;
       flex: none;
-      width: 18px;
-      height: 18px;
-      margin: 0 6px 0 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 56px;
+      min-height: 64px;
+      padding: 0 18px;
+      margin: 0 2px;
+      box-sizing: border-box;
+      border-radius: 8px;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: background-color 0.12s ease;
+    }
+    ytd-playlist-video-renderer:hover .wl-sorter-select-zone,
+    body.wl-sorter-has-selection .wl-sorter-select-zone {
+      background: rgba(127, 127, 127, 0.08);
+    }
+    ytd-playlist-video-renderer .wl-sorter-select-zone:hover,
+    body.wl-sorter-has-selection .wl-sorter-select-zone:hover {
+      background: rgba(127, 127, 127, 0.2);
+    }
+    ytd-playlist-video-renderer.wl-sorter-selected .wl-sorter-select-zone {
+      background: rgba(204, 0, 0, 0.12);
+    }
+    ytd-playlist-video-renderer.wl-sorter-selected .wl-sorter-select-zone:hover {
+      background: rgba(204, 0, 0, 0.22);
+    }
+    ytd-playlist-video-renderer .wl-sorter-select-zone.wl-sorter-disabled,
+    ytd-playlist-video-renderer .wl-sorter-select-zone.wl-sorter-disabled:hover {
+      cursor: not-allowed;
+      background: transparent;
+    }
+    .wl-sorter-select-cb {
+      flex: none;
+      width: 20px;
+      height: 20px;
+      margin: 0;
       cursor: pointer;
       accent-color: #cc0000;
       opacity: 0.35;
@@ -562,15 +608,27 @@ function decorateRows() {
       menu.before(button);
     }
 
-    let checkbox = row.querySelector(".wl-sorter-select-cb");
-    if (!checkbox) {
+    let zone = row.querySelector(".wl-sorter-select-zone");
+    let checkbox = zone?.querySelector(".wl-sorter-select-cb") || null;
+    if (!zone) {
+      zone = document.createElement("div");
+      zone.className = "wl-sorter-select-zone";
+      zone.title = "Select for bulk removal (Shift+Click for range)";
+
       checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.className = "wl-sorter-select-cb";
       checkbox.setAttribute("aria-label", "Select video for bulk removal");
       checkbox.title = "Select for bulk removal (Shift+Click for range)";
       checkbox.addEventListener("click", (event) => handleCheckboxClick(event, checkbox));
-      button.before(checkbox);
+
+      zone.addEventListener("mousedown", (event) => {
+        if (event.shiftKey) event.preventDefault();
+      });
+      zone.addEventListener("click", (event) => handleSelectZoneClick(event, checkbox));
+
+      zone.append(checkbox);
+      button.before(zone);
     }
 
     const focused = focusVideoIds.has(videoId);
@@ -587,7 +645,8 @@ function decorateRows() {
     const selected = selectedVideoIds.has(videoId);
     if (checkbox.dataset.videoId !== videoId) checkbox.dataset.videoId = videoId;
     if (checkbox.checked !== selected) checkbox.checked = selected;
-    checkbox.disabled = isBusy;
+    if (checkbox.disabled !== isBusy) checkbox.disabled = isBusy;
+    zone.classList.toggle("wl-sorter-disabled", isBusy);
     row.classList.toggle("wl-sorter-selected", selected);
   }
 
