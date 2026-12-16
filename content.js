@@ -207,7 +207,8 @@ function summarizePlan(plan) {
     zeroDurationCount: plan.zeroDurationCount,
     recentCount: plan.recentCount,
     unknownDateCount: plan.unknownDateCount,
-    focusCount: plan.focusCount
+    focusCount: plan.focusCount,
+    moreToLoad: Boolean(playlistContinuation())
   };
 }
 
@@ -667,6 +668,46 @@ function getVideoRows() {
   return Array.from(document.querySelectorAll("ytd-playlist-video-renderer"));
 }
 
+// YouTube renders playlists in pages of 100 rows and appends a continuation
+// spinner after the last loaded row; the next page only loads when it scrolls
+// into view. Rows that are not loaded cannot be sorted, so this returns the
+// spinner that belongs to the playlist (null once every row is loaded).
+function playlistContinuation() {
+  const list = getVideoRows()[0]?.parentElement;
+  return list?.querySelector(":scope > ytd-continuation-item-renderer") || null;
+}
+
+// Scrolls the playlist until no continuation is left, so the sort sees every
+// video. Stops when the row count stays the same for stallMs.
+async function loadAllRows({ stallMs = 8000, timeoutMs = 120000 } = {}) {
+  if (!playlistContinuation()) return { count: getVideoRows().length, complete: true };
+
+  const startScroll = window.scrollY;
+  const deadline = Date.now() + timeoutMs;
+  let lastCount = -1;
+  let lastGrowth = Date.now();
+
+  while (Date.now() < deadline) {
+    const continuation = playlistContinuation();
+    if (!continuation) break;
+
+    const count = getVideoRows().length;
+    if (count !== lastCount) {
+      lastCount = count;
+      lastGrowth = Date.now();
+      sendStatus(`Loading the full playlist... ${count} videos so far`);
+    } else if (Date.now() - lastGrowth > stallMs) {
+      break;
+    }
+
+    continuation.scrollIntoView({ block: "end" });
+    await sleep(400);
+  }
+
+  window.scrollTo(0, startScroll);
+  return { count: getVideoRows().length, complete: !playlistContinuation() };
+}
+
 function pickDurationText(...values) {
   for (const value of values) {
     const text = (value || "").replace(/\s+/g, " ").trim();
@@ -1096,6 +1137,12 @@ async function sortWatchLater(sortType, cutoff, keepFocus) {
 
   try {
     sendStatus("Starting scrape...");
+
+    const loaded = await loadAllRows();
+    if (!loaded.complete) {
+      sendStatus(`Could not load the whole playlist (stuck at ${loaded.count} videos). Scroll to the end and retry.`, true);
+      return;
+    }
 
     await focusLoaded;
     const plan = createSortPlan(sortType, cutoff, keepFocus);

@@ -173,7 +173,10 @@ function setPlan(plan, sortType) {
         : "";
   }
   const focusInfo = plan.focusCount ? ` ${plan.focusCount} focus videos stay at the bottom.` : "";
-  el.innerText = `${label} fastest plan: ${plan.movesRequired} moves (${plan.topMoves} top, ${plan.bottomMoves} bottom). Keep ${plan.backboneSize}/${plan.totalVideos} in place.${recentInfo}${focusInfo}${warning}`;
+  const loadInfo = plan.moreToLoad
+    ? ` Only ${plan.totalVideos} videos loaded so far; sorting loads the rest first and plans again.`
+    : "";
+  el.innerText = `${label} fastest plan: ${plan.movesRequired} moves (${plan.topMoves} top, ${plan.bottomMoves} bottom). Keep ${plan.backboneSize}/${plan.totalVideos} in place.${recentInfo}${focusInfo}${warning}${loadInfo}`;
 }
 
 async function activeWatchLaterTab() {

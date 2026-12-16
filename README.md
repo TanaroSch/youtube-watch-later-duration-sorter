@@ -30,12 +30,11 @@ After updating the extension, reload it on the extensions page. If a YouTube tab
 ## Usage
 
 1. Open your Watch Later playlist.
-2. Scroll until all videos you want to sort are loaded.
-3. Click the extension icon.
-4. Review the move plan.
-5. Optionally mark videos you want to watch with focus via 📌 on their row; they are kept at the bottom.
-6. Optionally select multiple videos via the full-height checkbox area on their row (Shift+Click for a range) and click **Remove from Watch Later** in the floating bar (or **Remove selected** in the popup) to delete them in one step.
-7. Click **Strict Sort (All)**, **Smart Sort (New Only)**, or **Recent to Top**.
+2. Click the extension icon.
+3. Review the move plan.
+4. Optionally mark videos you want to watch with focus via 📌 on their row; they are kept at the bottom.
+5. Optionally select multiple videos via the full-height checkbox area on their row (Shift+Click for a range) and click **Remove from Watch Later** in the floating bar (or **Remove selected** in the popup) to delete them in one step.
+6. Click **Strict Sort (All)**, **Smart Sort (New Only)**, or **Recent to Top**. Before sorting, the extension scrolls the playlist until every video is loaded (YouTube loads 100 at a time).
 
 The extension performs the same kind of menu operations a user would do manually, so large playlists can take a while.
 
@@ -47,7 +46,7 @@ It finds the longest contiguous segment of the target sorted order that is alrea
 
 ## Limitations
 
-- Only currently loaded playlist rows can be sorted. Scroll first.
+- Sorting loads the whole playlist first. If YouTube stops loading more rows, the sort aborts instead of sorting only part of the list. The popup plan only covers the rows loaded so far.
 - YouTube changes its DOM and menu labels regularly, so this can break.
 - Watch Later is a system-managed playlist; the official YouTube Data API is not a reliable fit for reordering it.
 - This extension currently targets Chrome-compatible Manifest V3 browsers.
